@@ -1,8 +1,8 @@
 /* Layout: floating black sidebar on a soft neutral canvas; content sits on soft
    beige "trays" with generous radii. Controls are pills; icon actions are
-   circles. Color: ink black + soft off-white with a corporate blue as the lead
-   pastel (butter, sage and a little pink support it), the brand blue (#056DAE)
-   for links, focus and badges; KPI cards use blue tints only, and
+   circles. Color: ink black + soft off-white with a Citi-derived blue as the lead
+   pastel (butter, sage and a little pink support it), Citi blue (#056DAE)
+   for links, focus and badges; KPI cards use Citi blue tints only, and
    red/amber/green reserved for SLA and health state. Light by default; dark
    mode via the header toggle (data-app-theme on <html>). */
 :root {
@@ -81,7 +81,7 @@
   --glass: rgba(236, 235, 231, .58);
   --glass-2: rgba(250, 250, 248, .62);
   --glass-blur: blur(22px) saturate(160%);
-  /* Blue ramp (KPI cards and their meters) */
+  /* Citi blue ramp (KPI cards and their meters) */
   --kb-1: #002d72; --kb-2: #056dae; --kb-3: #4f9fdc; --kb-4: #9fc6ee;
   --kp-sky-bg: #e2effb; --kp-sky-art: #c6e0f6; --kp-sky-badge: #cde4f8; --kp-sky-ic: #056dae;
   --kp-ice-bg: #edf2f8; --kp-ice-art: #d6e1ee; --kp-ice-badge: #dce6f1; --kp-ice-ic: #1d4f80;
@@ -248,7 +248,7 @@ h1, h2, h3, h4 { margin: 0; text-wrap: balance; letter-spacing: -.015em; }
 .stack.lg { gap: 14px; }
 .spacer { flex: 1; }
 
-/* KPI cards: blue tints (sky, ice, azure, navy). Semantic states use the
+/* KPI cards: Citi blue tints (sky, ice, azure, navy). Semantic states use the
    standard good/warn/crit colors. The icon repeats, oversized, as a
    decorative shape (filled) in the top-right corner. */
 .card.kpi { border-radius: var(--r-card); position: relative; overflow: hidden; isolation: isolate; padding: 22px 20px 20px; display: flex; flex-direction: column; gap: 8px; background: var(--k-bg); }

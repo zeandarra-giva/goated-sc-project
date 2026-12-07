@@ -1,8 +1,8 @@
-# Scope: Solution Center Hub (Next.js prototype)
+# Scope: Solution Center Hub (Next.js)
 
-A clickable prototype of the **official Scope** app, ported from the Scope Lite prototype into Next.js. It runs on sample data and uses a **simulated ServiceNow API**: incidents come in from ServiceNow, the **Proci approves them into the queue**, Scope hands them out by fair share, and analysts resolve them with a code from the **Knowledge Base**. **Copilot** suggests the code through an LLM grounded on those codes.
+Scope is the Solution Center's operations hub: queue management on the team's real ServiceNow exports, fair hand-out, 3-Strike, the Proci rota and shift schedule, handovers, end-of-day and monthly reports, the resolution code Knowledge Base and Copilot.
 
-Everything is fictional: names, IDs, incidents and apps. ServiceNow is mocked inside the app.
+This is the Next.js and React build of [Scope Lite](https://github.com/zeandarra-giva/scope-lite). It has the same pages, rules and data, ported from Scope Lite's plain-JavaScript modules into TSX that renders with React. Scope Lite's PowerShell server is replaced by Next.js API routes over the same files.
 
 ## Run it
 
@@ -10,64 +10,96 @@ Requirements: Node.js 20+ and npm.
 
 ```bash
 npm install
-npm run dev        # http://localhost:3000
+cp data/roster.example.json data/roster.json   # then put the real team in it
+npm run dev                                    # http://localhost:3000
 ```
 
-For Copilot to use a real model, give this machine Claude credentials: run `ant auth login` once, or copy `.env.example` to `.env.local` and set `ANTHROPIC_API_KEY`. Without them, Copilot still works: it answers offline from the rules and says so in its header.
+Sign in by picking your name from the roster. **Change workspace** on the sign-in card opens the workspace cards; Scope opens in Solution Center unless this browser picked another. Your role and shift for today come from Team Management (the Proci rota and Schedule & coverage). Its **Team Roster** tab also shows attendance: sign-in time against the shift start, today's changes, and days signed in out of days scheduled over the last 30 days. A **Lead** gets the Manager view.
 
-Sign in by picking a person. **Paolo Reyes** is today's Main Proci and can approve intake. **Jonas Lim** is an analyst and can't. Switch people from the profile menu at the bottom of the sidebar, which also has **Reset demo data**.
+## Team data
 
-## What's in it
+Everything lives in `data/`, next to `package.json`. Nothing in it goes into git: this repo is public. Set `SCOPE_DATA_DIR` to keep it somewhere else.
 
-| Page | What it shows |
+| File | What it is |
 |---|---|
-| **Home** | Today's queue, SLA health (P1 30 min, EERS 1 h, INC 4 h), who holds what, **Rebalance** |
-| **ServiceNow intake** | Incidents waiting for the Proci: approve, reject or approve all. The ServiceNow simulator (incoming ticket, P1, EERS, burst, live feed, a create-through-the-API form) and the integration log with every call's JSON |
-| **My queue** | The signed-in analyst's tickets. Tag, move, **resolve with a code** (suggested codes first) |
-| **Ticket Explorer** | Every ticket and its history: received, approved, assigned and why, resolved |
-| **Team Management** | Today's roles (Main Proci, Proci Backup) and who is in the queue |
-| **Knowledge Base** | The resolution code library: log, edit, archive and restore codes, with uses and tickets |
-| **Copilot** | Chat: "which code fixes this?" Streams from Claude, grounded on the codes and the team's resolved tickets; codes in answers link to the Knowledge Base |
+| `data/roster.json` | The team: `[{ "soeid", "name", "accessRole": "Lead" \| "Analyst", "title"?, "active" }]`. `title` (e.g. "Manager") is shown instead of the access role; a Manager has Lead access. `roster.example.json` shows the format |
+| `data/ops.jsonl` | The shared operations log: one event per line (imports, assignments, tags, rota, leave, handovers, codes…). Browsers fold it into what you see. Back it up by copying it |
+| `data/suggestions.jsonl` | The Suggestions board (hidden for now) |
 
-## The simulated ServiceNow API
+The ops log is never repaired silently. If a line is broken or out of order, Scope stops saving and the API says which line to fix.
 
-It's shaped like the ServiceNow Table API, so swapping in the real instance later changes the URL and auth, not the flow.
+## API routes
 
-```bash
-# Create an incident (ServiceNow then pushes it to Scope's intake)
-curl -X POST http://localhost:3000/api/now/table/incident \
-  -H 'Content-Type: application/json' \
-  -d '{"short_description":"VPN keeps dropping","priority":"3","cmdb_ci":"GlobalConnect VPN"}'
+| Route | Does |
+|---|---|
+| `GET /api/roster` | The roster |
+| `GET /api/ops`, `POST /api/ops` | Read the whole log, or append one event. The server checks the event type, that the sender is active on the roster, and which events only a Lead may send. It numbers each event and stamps its time. A resent event (same `eid`) is written once |
+| `GET/POST /api/events` | Suggestions board events |
+| `POST /api/copilot` | Copilot answers, streamed as NDJSON |
+| `GET /api/health` | `{"ok":true}` |
 
-# Read incidents (state 1 New, 2 In Progress, 3 On Hold, 6 Resolved)
-curl 'http://localhost:3000/api/now/table/incident?state=2&sysparm_limit=5'
-curl http://localhost:3000/api/now/table/incident/INC004821572
-```
+## Copilot
 
-How a ticket flows:
+Copilot answers "which resolution code fixes it?" from the code library and the tickets the team resolved with each code. Codes in an answer open in the Knowledge Base.
 
-1. **ServiceNow → Scope:** a new incident is pushed to intake (in production a ServiceNow business rule or outbound REST message). Scope tags EERS from keywords.
-2. **Proci approves:** only today's Main Proci, the Proci Backup or a lead can approve. The table shows who each ticket will go to.
-3. **Fair share:** EERS goes to the Proci Backup. Everything else goes to whoever in the queue holds the fewest open tickets. Each assignment records why.
-4. **Write-back:** approval PATCHes ServiceNow to *In Progress* with the assignee. Resolving with a code PATCHes it to *Resolved* with the close code. Each call shows in the integration log.
+In this prototype Copilot uses **Claude**: a model picker in the composer offers Claude Opus 5.5 (the default), Claude Sonnet 5.5, Claude Haiku 5.5, or Rules (no AI). Claude needs credentials on the machine that runs the server: `ant auth login` (or set `ANTHROPIC_API_KEY`). Without them, or if the model can't be reached, the rules answer is shown and labelled. `COPILOT_MODEL` changes the default model. **Before production, start the server with `COPILOT_MODE=rules`**: the lead decided Copilot runs without AI until Scope has a CSI ID, so no ticket text leaves the machine.
+
+**Summarize this month** on the Monthly report (or the starter on the Copilot page) summarizes that month from the report's own KPIs and insights. Quick chips cover common symptoms (each maps to a standard code), and three sample conversations in History show how Copilot helps resolve a ticket with the code and runbook cited. **History** on the left keeps each person's conversations in their browser (the last 50): open one to carry on, or delete it. It collapses to a slim rail.
+
+## Dev button (prototype only)
+
+The **Dev** button at the bottom right opens the prototype controls (Shift + Alt + D). They write to the team's ops log like a real export would: use them on test data.
+
+- **Live feed:** switch on automatic intake (a pull every 10, 20 or 45 s) or **Pull now**. A pull takes the current ServiceNow queue through Scope's own intake and hands new tickets out; the first pull into an empty queue brings a full morning queue. Simulated tickets say "(simulated)".
+- **Queue:** **Clear queue** starts over (no tickets, feed off, handover draft reset). Empty, Calm, Busy or Critical loads a queue in that state. **Empty queue at sign-in** (on by default) makes every sign-in start with no tickets. **Seed end of day** fills End of day, My queue and the handover.
+- **Handover:** simulate Budapest's handover to us, or send ours now.
+- Onboarding tour.
+
+The header shows the **ServiceNow live feed** health: Live, Paused, Stale, Failing or Not pulled yet, the last and next pull. Click it for recent pulls (result, size, time taken), the switch and Pull now; **Load an export** stays there as a fallback.
+
+The **Monthly report** always has data: besides the team's own tickets it reads a seeded 90-day sample history for the people on the roster (`report-seed.tsx`). It is computed in the browser, never written to the log or shown in the queue, and a day with real tickets shows only those.
+
+## Automatic shift handover
+
+The Handover page is one card with two tabs:
+
+- **Handovers:** every handover received and given. Budapest's handover arrives at the start of our Early shift with the tickets they left us and their report. After the call, **Verify & take tickets** marks it verified and puts its tickets in our queue: tickets we don't have yet are added the way an export would add them, then handed out.
+- **To hand over to Budapest:** our shift's unfinished tickets (open, still Assigned), with a suggested report (shown as an AI suggestion; **Rewrite with AI** has Copilot's model rewrite it) written from today's queue (volumes, P1/P2, SLO breaches, tickets to pick up first with their last note). Untick a ticket or edit the report. Scope sends it when the Late shift ends, or use **Send now**. **Mark verified** records the call.
+
+Budapest isn't on Scope yet, so its side is simulated from the Dev panel.
 
 ## Project structure
 
 ```
-app/                 pages (one folder each) and API routes
-  api/now/table/incident   mock ServiceNow Table API
-  api/actions              Scope actions (approve, tag, resolve, rebalance, codes…)
-  api/state                everything the UI shows (the browser polls it every 2 s)
-  api/copilot              Copilot: retrieval + Claude, streamed as NDJSON
-components/          shell, ticket drawer, queue table, UI pieces
-lib/store.ts         in-memory demo store: ServiceNow mock + Scope state + seed data
-lib/rules.ts         SLA, fair share, the code matcher that grounds Copilot
-lib/catalog.ts       sample root causes, codes, issue templates, roster
-styles/              Scope's design system (from Scope Lite) + app.css
+app/
+  [[...page]]/page.tsx   every Scope page (/, /qm, /handover, /explorer, /reports, /team, /kb, /copilot, /settings)
+  api/                   roster, ops, events, copilot, health
+components/ScopeRoot.tsx the React root: draws S.App() and re-renders when Scope's state changes
+lib/scope/
+  core.tsx               the runtime: S, delegated events (data-click…), S.ui state, overlays, form controls
+  index.ts               loads every module in order
+  app.tsx                shell: sign-in, sidebar, header, notifications, Dev panel
+  pages/ components/     pages and shared UI (ported)
+  qm, queue, rota, schedule, strike, handover, eod, report-*…   the real-data features (ported)
+  llm-copilot.tsx        the Copilot chat page
+  live-feed.tsx          the simulated live ServiceNow feed (Dev panel)
+  auto-handover.tsx      the automatic shift handover with Budapest (Handover page)
+  dev-states.tsx         Dev panel: queue states, Clear queue, empty queue at sign-in, end-of-day seed
+  report-seed.tsx        the Monthly report's seeded sample history
+lib/server/data.ts       the files in data/ and the ops log's rules
+styles/                  Scope Lite's design system (base, lite, defined) + app.css
+tools/port-from-lite/    re-ports Scope Lite modules into lib/scope
 ```
 
-State lives in memory on the server: a restart or **Reset demo data** rebuilds the seed. This prototype runs locally (`npm run dev` / `npm start`), not on serverless hosting, because the store is one process's memory.
+### How the code is written
 
-## Not in this prototype yet
+Each module in `lib/scope` adds its pieces to the shared `S` object, as in Scope Lite. Pages and components are plain functions that return JSX. Interactions name a handler in markup (`data-click="home.rebalance"`) that the module registers with `S.on`, and values travel in `data-*` attributes. `S.dispatch`, `S.set` and `S.render` schedule one React render per frame. See Scope Lite's `docs/CONVENTIONS.md` for the full pattern.
 
-Handover, schedule and rota, 3-Strike, reports and analytics, real SSO, the real ServiceNow instance and the firm's AI gateway (company laptop: compliance). These stay in Scope Lite for now.
+### Bringing in new Scope Lite work
+
+```bash
+tools/port-from-lite/port.sh ../scope-lite
+npx tsc --noEmit
+```
+
+This regenerates the ported modules in `lib/scope` and re-applies the hand edits in `patch.py`. Files written by hand (`core.tsx`, `index.ts`, `llm-copilot.tsx`, `live-feed.tsx`, `auto-handover.tsx`, `dev-states.tsx`, `report-seed.tsx`) aren't touched. Keep edits to ported modules in `patch.py`, or they're lost on the next port.

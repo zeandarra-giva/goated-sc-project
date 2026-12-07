@@ -1,0 +1,237 @@
+// Ported from Scope Lite (js/strike.js). Renders with React through lib/scope/core.
+/* eslint-disable */
+import { Fragment } from 'react'
+import { S, P, V, K, sx, Input, TextArea, Select } from '@/lib/scope/core'
+
+;(function () {
+  const { html, cls, attrs, icon } = S
+  const Q = () => S.queue
+  const qm = S.qm
+  const DAY = 864e5
+  const first = (soeid?: any) => (Q().nameOf(soeid) || '').split(' ')[0]
+  const today = () => Q().dayOf(Date.now())
+  const dayStart = (day?: any) => new Date(`${day}T00:00:00`).getTime()
+
+  // ---------- Windows ----------
+  function windowOf(q?: any, day?: any) {
+    const d0 = dayStart(day)
+    const start = Q().at(d0, q.start)
+    const end = Q().at(d0, q.end)
+    return { start, end, cutoff: end - (Number(q.cutoff) || 0) * 60e3, eod: d0 + DAY }
+  }
+  function phase(win?: any, now?: any) {
+    return now < win.start ? 'upcoming' : now < win.cutoff ? 'open' : now < win.end ? 'cutoff' : 'closed'
+  }
+  const PHASE = { upcoming: ['plain', 'Not open yet'], open: ['good', 'Open · handing out'], cutoff: ['warn', 'Past cutoff · Proci or lead hands out'], closed: ['plain', 'Closed'] }
+  const strikeQueues = (v: any = Q().view()) => v.queues.filter((q) => q.kind === 'strike')
+
+  // The latest load of this queue's export on that day.
+  const loadOf = (v?: any, qid?: any, day?: any) => v.imports.filter((x) => x.queue === qid && x.day === day).pop() || null
+
+  // Every ticket of one window: what its export holds, plus anything handed out in it.
+  function windowRows(q?: any, day?: any, now: any = Date.now(), v: any = Q().view()) {
+    const key = `${day}|${q.id}`
+    const win = windowOf(q, day)
+    const load = loadOf(v, q.id, day)
+    const ns = new Set(load ? load.ns : [])
+    const out: any = []
+    for (const t of v.tickets) {
+      const w = t.sk.find((x) => x.key === key)
+      if (!w && !ns.has(t.n)) continue
+      let status
+      if (w && w.log) status = 'done'
+      else if (w) status = now >= (w.at >= win.end ? win.eod : win.end) ? 'missed' : 'pending'
+      else if (t.strikeClosed && !w) status = 'closed'
+      else if (t.sk.some((x) => x.day === day && x.log && x.key !== key)) status = 'tried'
+      else status = now >= win.end ? 'unhanded' : now < win.start ? 'upcoming' : 'waiting'
+      out.push({ t, w, status, q, day, key, win, next: Math.min(3, Q().strikeCount(t) + (w && w.log ? 0 : 1)) })
+    }
+    const rank = { waiting: 0, pending: 1, missed: 2, unhanded: 3, upcoming: 4, done: 5, tried: 6, closed: 7 }
+    return out.sort((a, b) => rank[a.status] - rank[b.status] || a.t.n.localeCompare(b.t.n))
+  }
+  // All of one day's 3-Strike assignments, per person: { soeid: { qid: { given, done, missed, pending } } }.
+  function dayCounts(day?: any, now: any = Date.now(), v: any = Q().view()) {
+    const by = new Map()
+    for (const q of strikeQueues(v)) {
+      for (const r of windowRows(q, day, now, v)) {
+        if (!r.w) continue
+        if (!by.has(r.w.to)) by.set(r.w.to, {})
+        const m = by.get(r.w.to)
+        const c = m[q.id] || (m[q.id] = { given: 0, done: 0, missed: 0, pending: 0 })
+        c.given++; c[r.status === 'done' ? 'done' : r.status === 'missed' ? 'missed' : 'pending']++
+      }
+    }
+    return by
+  }
+
+  // ---------- Hand-out ----------
+  // Pure: the window's waiting tickets go one by one to whoever has the fewest tickets today
+  // (INC received today + verified manual + 3-Strike given today). Ties: name.
+  function plan(rows?: any, day?: any, now?: any, override: any = false, q: any = null) {
+    // A queue limited to some roles or people (Team Management → Queues) goes only to them.
+    const everyone = Q().scheduledToday(now)
+    const people = q && Q().restricted(q) ? everyone.filter((p) => Q().canHandle(q, p)) : everyone
+    const v = Q().view()
+    const counts = new Map(people.map((p) => [p.soeid, Q().loadToday(p.soeid, now, v.tickets).total]))
+    for (const t of v.tickets) for (const w of t.sk) if (w.day === day && counts.has(w.to)) counts.set(w.to, (counts as any).get(w.to) + 1)
+    const list: any = []
+    const extra = new Map() // given in this batch, for each person's daily limit (Team roster → In queue)
+    for (const r of rows.filter((x) => x.status === 'waiting' || (override && x.status === 'unhanded'))) {
+      const who = people.filter((p) => Q().underLimit(p, extra.get(p.soeid) || 0, now)).sort((a, b) => +(counts.get(a.soeid)) - +(counts.get(b.soeid)) || a.person.name.localeCompare(b.person.name))[0]
+      if (!who) break
+      list.push({ n: r.t.n, to: who.soeid, reason: `${override ? 'Handed out by hand' : 'Window open'}: fewest tickets today (${counts.get(who.soeid)}, INC + 3-Strike) of ${people.length} ${q && Q().restricted(q) ? `${Q().handlersLabel(q)} scheduled` : 'scheduled'}` })
+      counts.set(who.soeid, (counts as any).get(who.soeid) + 1); extra.set(who.soeid, (extra.get(who.soeid) || 0) + 1)
+    }
+    return { list, people }
+  }
+  async function handOut(q?: any, day?: any, override: any = false) {
+    const now = Date.now()
+    const p = plan(windowRows(q, day, now), day, now, override, q)
+    if (p.list.length) await qm.send({ type: 'strikeAssign', day, queue: q.id, override, list: p.list })
+    return p
+  }
+
+  // Automatic: after any render, if a window is open (before its cutoff) and has tickets
+  // nobody has, hand them out. One attempt per browser at a time, at most every 10 s;
+  // first hand-out wins in the log, so two browsers racing don't double-assign.
+  let busy = false; let last = 0
+  S.after(() => {
+    if (busy || !qm.online || !qm.me() || !qm.loadedAt || Date.now() - last < 10e3) return
+    const v = Q().view()
+    if (v.settings.autoHandout === false || v.settings.autoHandout === 'false') return
+    const now = Date.now(); const day = today()
+    const q = strikeQueues(v).find((x) => x.active && phase(windowOf(x, day), now) === 'open' && windowRows(x, day, now, v).some((r) => r.status === 'waiting'))
+    if (!q || !Q().scheduledToday(now).length) return
+    busy = true; last = now
+    handOut(q, day).then((p) => { if (p.list.length) S.dispatch({ type: 'toast', text: `3-Strike · ${q.name}: handed out ${p.list.length} ticket${p.list.length > 1 ? 's' : ''}` }) })
+      .finally(() => { busy = false })
+  })
+
+  // ---------- Bits ----------
+  const strikePill = (r?: any) => <span className={cls('pill strike-pill', r.next >= 3 ? 'crit' : r.next === 2 ? 'warn' : '')} title={`${V(Q().strikeCount(r.t))} of 3 contact attempts done before this one`}>Strike {r.next}/3</span>
+  const STATUS = {
+    waiting: ['warn', 'Waiting'], pending: ['sky', 'To do'], missed: ['crit', 'Not finished in window'], unhanded: ['crit', 'Not handed out'],
+    upcoming: ['plain', 'Window not open'], done: ['good', 'Done'], tried: ['plain', 'Attempted earlier today'], closed: ['plain', 'Resolved after Strike 3'],
+  }
+  function statusPill(r?: any) {
+    if (r.status === 'done') {
+      const l = r.w.log
+      return <span className={cls('pill', l.reached ? 'good' : l.strike >= 3 ? 'navy' : 'sky')} title={`Attempt logged by ${V(Q().nameOf(l.by))} at ${V(S.fmtTime(l.at))}`}>{l.reached ? 'Done · reached' : l.strike >= 3 ? 'Done · Strike 3, Resolved' : 'Done · not reached'}</span>
+    }
+    const [tone, label] = STATUS[r.status]
+    return <span className={cls('pill', tone)}>{label}</span>
+  }
+  const winLabel = (q?: any) => `${q.start}–${q.end} · cutoff ${Q().strikeCutoff(q)}`
+
+  // ---------- Home → 3-Strike (everyone sees it; Proci and leads can hand out and move) ----------
+  // Home → 3-Strike (lead, 2026-12-02: one clear view instead of a block per region).
+  // A strip of window cards on top (region, window, status, progress; click one to filter),
+  // then one table of today's 3-Strike tickets with a Region column.
+  const hui = () => S.ui('p:home:strike', { region: '' })
+  function homeTab(me?: any) {
+    const v = Q().view()
+    const day = today()
+    const now = Date.now()
+    const can = Q().canOverrideStrikes(me.soeid, day)
+    const people = Q().scheduledToday(now)
+    const qs = strikeQueues(v).filter((q) => q.active)
+    if (!qs.length) return <div className="card-b empty">No 3-Strike queues in use. Set them in Team Management → Queues.</div>
+    const u = hui()
+    const wins = qs.map((q) => {
+      const rows = windowRows(q, day, now, v)
+      const given = rows.filter((r) => r.w).length
+      const done = rows.filter((r) => r.status === 'done' || r.status === 'tried').length
+      return { q, rows, ph: phase(windowOf(q, day), now), load: loadOf(v, q.id, day), given, done, waiting: rows.filter((r) => r.status === 'waiting' || r.status === 'unhanded').length, missed: rows.filter((r) => r.status === 'missed').length }
+    })
+    const region = wins.some((w) => w.q.id === u.region) ? u.region : ''
+    const rows = wins.filter((w) => !region || w.q.id === region).flatMap((w) => w.rows.map((r) => ({ ...r, win: w })))
+    const anyLoaded = wins.some((w) => w.load)
+    const cur = wins.find((w) => w.ph === 'open' || w.ph === 'cutoff') || wins.find((w) => w.ph === 'upcoming')
+    return <div className="card-b stack" style={{ gap: "12px", paddingTop: "12px" }}>
+      <div className="sk-wins" role="group" aria-label="3-Strike windows today">
+        {wins.map((w, _i) => <button key={w.q.id} className={cls('sk-win', region === w.q.id && 'on', w.ph)} data-click="strike.region" data-v={w.q.id} aria-pressed={region === w.q.id} data-key={w.q.id} title={region === w.q.id ? 'Show every region' : `Show only ${w.q.name}`}>
+          <span className="row tight" style={{ flexWrap: "nowrap" }}><b className="sk-name">{w.q.name}</b><span className="spacer" /><span className={cls('pill', PHASE[w.ph][0])}>{w.ph === 'open' ? 'Open' : w.ph === 'cutoff' ? 'Past cutoff' : w.ph === 'upcoming' ? 'Later' : 'Closed'}</span></span>
+          <span className="small muted nowrap" title={`Window ${V(winLabel(w.q))}`}>{w.q.start}–{w.q.end} · cutoff {Q().strikeCutoff(w.q)}</span>
+          {w.load ? <><span className="sk-bar" aria-hidden="true"><i style={sx(`width:${V(w.rows.length ? Math.round((w.done / w.rows.length) * 100) : 0)}%`)} /></span>
+              <span className="small"><b className="num">{w.done}</b>/{w.rows.length} attempted{w.missed ? <> · <span className="crit-ink">{w.missed} not finished</span></> : ''}{w.waiting ? <> · <span className="warn-t">{w.waiting} waiting</span></> : ''}</span></>
+            : <span className="small muted">{w.ph === 'closed' ? 'No export loaded' : 'Export not loaded yet'}</span>}
+        </button>)}
+      </div>
+      <div className="row tight small">
+        {region ? <><span>Showing <b>{wins.find((w) => w.q.id === region).q.name}</b></span><button className="btn ghost sm" data-click="strike.region" data-v="">Show all regions</button></> : <span className="muted">All regions · today · Philippine time</span>}
+        <span className="spacer" />
+        {can && people.length > 0 && wins.filter((w) => (!region || w.q.id === region) && w.waiting > 0 && w.ph !== 'upcoming').map((w, _i) => <button key={_i} className="btn sm primary" data-click="strike.handout" data-v={w.q.id} title="Hand out now to whoever has the fewest tickets today">{icon('send', 13)}Hand out {w.waiting}{wins.length > 1 ? ` · ${w.q.name}` : ''}</button>)}
+      </div>
+      {rows.length ? <div className="tbl-wrap"><table className="tbl qm-compact strike-tbl">
+        <colgroup><col /><col style={{ width: "110px" }} /><col style={{ width: "96px" }} /><col style={{ width: "150px" }} /><col style={{ width: "126px" }} /></colgroup>
+        <thead><tr><th>Ticket</th><th>Region</th><th>Strike</th><th>With</th><th>Status</th></tr></thead>
+        <tbody>{rows.map((r, _i) => <tr key={`${V(r.win.q.id)}|${V(r.t.n)}`} data-key={`${V(r.win.q.id)}|${V(r.t.n)}`}>
+          <td>{Q().incLink(r.t.n, r.t.sysId)}<div className="muted small sk-desc" title={r.t.short}>{r.t.short}</div></td>
+          <td className="small sk-reg">{r.win.q.name}</td>
+          <td>{r.status === 'closed' ? '' : strikePill(r)}</td>
+          <td>{can && r.w && !r.w.log ? <Select className="in sm strike-who" aria-label={`Move ${V(r.t.n)}`} data-change="strike.move" data-v={r.t.n} data-q={r.win.q.id}>{qm.roster.filter((p) => p.active !== false).map((p, _i) => <option key={_i} value={p.soeid} {...P(attrs({ selected: p.soeid === r.w.to }))}>{p.name}</option>)}</Select>
+            : r.w ? <><span className="small">{Q().nameOf(r.w.to)}</span>{r.w.override && <span className="muted small" title={r.w.reason}>· by hand</span>}</> : <span className="muted small">—</span>}</td>
+          <td>{statusPill(r)}</td>
+        </tr>)}</tbody></table></div>
+        : <div className="empty small">{region ? `Nothing for ${wins.find((w) => w.q.id === region).q.name} today.` : anyLoaded ? 'Nothing in today\'s 3-Strike views.' : cur ? `No 3-Strike export loaded today. ${cur.q.name} ${cur.ph === 'upcoming' ? `opens at ${cur.q.start}` : 'is open now'}: use Import data → Load into: 3-Strike · ${cur.q.name}.` : 'No 3-Strike export was loaded today.'}</div>}
+    </div>
+  }
+
+  // How 3-Strike works: shown by the "i" on Home's tab row.
+  const rulesInfo = () => <><span>Each region's 3-Strike view is worked in its window (Team Management → Queues). Load the view's export (Import data → Load into: that 3-Strike queue); while the window is open its tickets are handed out <b>automatically</b> to everyone in today's queue, to whoever has the <b>fewest tickets today (INC + 3-Strike)</b>.</span>
+          <span><b>Cutoff:</b> automatic hand-out stops at the cutoff. The day's Main Proci, Proci Backup, Weekend Support or a lead can still hand out or move tickets at any time.</span>
+          <span>Each attempt is a contact by Teams or phone; add <b>Contact attempt1/2/3</b> to the ServiceNow short description as usual. Log it in My queue → 3-Strike. <b>Strike 3 not reached:</b> Resolved; set it Resolved in ServiceNow too.</span>
+          <span><b>Not finished in window:</b> handed out but no attempt logged by the end of the window. It stays on the person's end-of-day report with that label. A ticket attempted earlier today isn't handed out again in a later window.</span></>
+
+  // ---------- Queue Management → 3-Strike (my attempts today) ----------
+  function mine(me?: any, now: any = Date.now()) {
+    const day = today()
+    return strikeQueues().flatMap((q) => windowRows(q, day, now)).filter((r) => r.w && r.w.to === me.soeid)
+  }
+  function analystTab(me?: any) {
+    const list = mine(me)
+    if (!list.length) return <div className="empty">No 3-Strike tickets for you today. They're handed out automatically when a region's window opens.</div>
+    return <div className="tbl-wrap"><table className="tbl">
+      <thead><tr><th>INC</th><th>Short description</th><th>Region</th><th>Strike</th><th>Status</th><th /></tr></thead>
+      <tbody>{list.map((r, _i) => <tr key={`${V(r.key)}|${V(r.t.n)}`} data-key={`${V(r.key)}|${V(r.t.n)}`}>
+        <td>{Q().incLink(r.t.n, r.t.sysId)}</td>
+        <td className="clip">{r.t.short}</td>
+        <td className="nowrap small">{r.q.name}<div className="muted">{r.status === 'pending' ? `until ${S.fmtTime(r.w.at >= r.win.end ? r.win.eod - 60e3 : r.win.end)}` : r.q.start + '–' + r.q.end}</div></td>
+        <td>{strikePill(r)}</td>
+        <td>{statusPill(r)}</td>
+        <td>{r.status === 'pending' && <div className="row tight nowrap">
+          <button className="btn sm" data-click="strike.log" data-v={r.t.n} data-k={r.key} data-r="1">{icon('check', 13)}Reached</button>
+          <button className={cls('btn sm', r.next === 3 ? 'danger' : '')} data-click="strike.log" data-v={r.t.n} data-k={r.key} data-r="0" title={r.next === 3 ? 'Strike 3: the ticket is Resolved. Set it Resolved in ServiceNow too.' : `Strike ${r.next} done; the next one is the next working day`}>{r.next === 3 ? 'Not reached · Resolve' : 'Not reached'}</button></div>}</td>
+      </tr>)}</tbody></table></div>
+  }
+
+  S.strike = {
+    windowOf, phase, windowRows, dayCounts, strikeQueues, plan, homeTab, rulesInfo, analystTab, statusPill,
+    rows: () => strikeQueues().filter((q) => q.active).flatMap((q) => windowRows(q, today())).filter((r) => ['waiting', 'pending'].includes(r.status)),
+    pendingFor: (me?: any) => mine(me).filter((r) => r.status === 'pending').length,
+  }
+  S.on({
+    'strike.region': (el?: any) => { const u = hui(); S.set(u, { region: u.region === el.dataset.v ? '' : el.dataset.v }) },
+    'strike.handout': async (el?: any) => {
+      const q = Q().view().queues.find((x) => x.id === el.dataset.v)
+      if (!q) return
+      const p = await handOut(q, today(), true)
+      S.dispatch({ type: 'toast', text: p.list.length ? `3-Strike · ${q.name}: handed out ${p.list.length}` : 'Nobody is scheduled today' })
+    },
+    'strike.move': async (el?: any) => {
+      const me = qm.me()
+      if (await qm.send({ type: 'strikeAssign', day: today(), queue: el.dataset.q, override: true, list: [{ n: el.dataset.v, to: el.value, reason: `Moved by ${Q().nameOf(me && me.soeid)}` }] })) S.dispatch({ type: 'toast', text: `${el.dataset.v} moved to ${Q().nameOf(el.value)}` })
+      else S.render()
+    },
+    'strike.log': async (el?: any) => {
+      const n = el.dataset.v
+      const reached = el.dataset.r === '1'
+      const r = mine(qm.me()).find((x) => x.t.n === n && x.key === el.dataset.k)
+      if (!r) return
+      if (!reached && r.next === 3 && !confirm(`${n}: Strike 3 and the user wasn't reached. Scope tags it Resolved; set it Resolved in ServiceNow too. Continue?`)) return
+      if (await qm.send({ type: 'strikeLog', n, key: r.key, reached })) {
+        S.dispatch({ type: 'toast', text: reached ? `${n}: user reached on Strike ${r.next}` : r.next === 3 ? `${n} Resolved after Strike 3` : `${n}: Strike ${r.next} logged` })
+      }
+    },
+  })
+})()
