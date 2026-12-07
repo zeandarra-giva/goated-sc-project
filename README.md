@@ -10,7 +10,6 @@ Requirements: Node.js 20+ and npm.
 
 ```bash
 npm install
-cp data/roster.example.json data/roster.json   # then put the real team in it
 npm run dev                                    # http://localhost:3000
 ```
 
@@ -18,7 +17,7 @@ Sign in by picking your name from the roster. **Change workspace** on the sign-i
 
 ## Team data
 
-Everything lives in `data/`, next to `package.json`. Nothing in it goes into git: this repo is public. Set `SCOPE_DATA_DIR` to keep it somewhere else.
+Everything lives in `data/`, next to `package.json`, and is committed with the code so every device gets the same team and log. This repo is public, so the roster and log are public too. Set `SCOPE_DATA_DIR` to keep the data somewhere else.
 
 | File | What it is |
 |---|---|

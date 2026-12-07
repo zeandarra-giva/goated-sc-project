@@ -1,0 +1,39 @@
+[
+  {
+    "soeid": "JI44584",
+    "name": "Jerlene Iral-De Guzman",
+    "accessRole": "Lead",
+    "title": "Manager",
+    "active": true
+  },
+  {
+    "soeid": "BS67745",
+    "name": "Bernie Joshua San Pablo",
+    "accessRole": "Lead",
+    "active": true
+  },
+  {
+    "soeid": "PD73512",
+    "name": "Princess De Guzman",
+    "accessRole": "Analyst",
+    "active": true
+  },
+  {
+    "soeid": "JD35962",
+    "name": "Jan Marvin De La Cruz",
+    "accessRole": "Analyst",
+    "active": true
+  },
+  {
+    "soeid": "FB67109",
+    "name": "Fernando Jr. Bihis",
+    "accessRole": "Analyst",
+    "active": true
+  },
+  {
+    "soeid": "IF22264",
+    "name": "Isaac James Florendo",
+    "accessRole": "Analyst",
+    "active": true
+  }
+]
